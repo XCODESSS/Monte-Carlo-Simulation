@@ -5,3 +5,16 @@ __pycache__/
 venv/
 env/
 .env
+.venv/
+
+# Secrets
+.streamlit/secrets.toml
+
+# Generated
+logs/
+.coverage
+htmlcov/
+.pytest_cache/
+
+# Personal notes
+INTERVIEW_PREP.md

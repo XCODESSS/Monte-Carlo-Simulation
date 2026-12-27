@@ -1,6 +1,7 @@
 import numpy as np
 import pandas as pd
-from scipy.stats import binomtest
+from scipy.special import xlogy
+from scipy.stats import binomtest, chi2
 from typing import Dict, List, Optional, Union
 
 def _validate_dataframe(df: pd.DataFrame, required_cols: List[str], context: str = "") -> None:
@@ -212,7 +213,8 @@ def identify_failure_patterns(df_results: pd.DataFrame,
     misses = df_results[~df_results['Within Bounds']].copy()
     
     if len(misses) == 0:
-        return {'major_failures': 0, 'total_misses': 0, 'patterns': [], 'failure_rate': 0}
+        return {'major_failures': 0, 'total_misses': 0, 'patterns': [], 'failure_rate': 0,
+                'avg_miss_magnitude': 0}
     
     # Calculate miss severity
     misses['Miss Magnitude'] = 0.0
@@ -335,44 +337,96 @@ def calculate_rolling_coverage(
         "sufficient_data": True
     }
 
-def christoffersen_test(violations: np.ndarray) -> dict:
+def kupiec_test(violations: np.ndarray, expected_rate: float) -> dict:
+    """
+    Kupiec's unconditional coverage test: is the violation rate as expected?
+
+    Args:
+        violations: boolean array where True = violation (e.g. loss beyond VaR)
+        expected_rate: Violation rate of a correct model (0.05 for 95% VaR)
+
+    Returns:
+        dict with violation count, observed rate, test statistic and p-value
+    """
+    v = np.asarray(violations, dtype=int)
+    n = len(v)
+    if n == 0:
+        return {'violations': 0, 'rate': 0.0, 'statistic': 0.0, 'p_value': 1.0}
+
+    hits = int(v.sum())
+    rate = hits / n
+    # xlogy treats 0 * log(0) as 0, so zero violations needs no special case
+    statistic = 2 * (
+        xlogy(hits, rate) + xlogy(n - hits, 1 - rate)
+        - xlogy(hits, expected_rate) - xlogy(n - hits, 1 - expected_rate)
+    )
+    statistic = max(0.0, float(statistic))
+    return {
+        'violations': hits,
+        'rate': rate,
+        'statistic': statistic,
+        'p_value': float(chi2.sf(statistic, 1)),
+    }
+
+
+def christoffersen_test(violations: np.ndarray, expected_rate: float = 0.1) -> dict:
     """
     Christoffersen's conditional coverage test.
     Tests both unconditional coverage AND independence of violations.
-    
+
     Args:
-        violations: boolean array where True = CI miss
-    
+        violations: boolean array in time order where True = CI miss
+        expected_rate: Violation rate of a correct model (0.1 for a 90% CI)
+
     Returns:
-        dict with test statistic and p-value
+        dict with 'independence_p_value' (do misses cluster?) and the joint
+        'statistic' and 'p_value' (right rate and no clustering)
     """
-    from scipy.stats import chi2
-    
-    n = len(violations)
-    v = violations.astype(int)
-    
-    n00 = np.sum((v[:-1] == 0) & (v[1:] == 0))
-    n01 = np.sum((v[:-1] == 0) & (v[1:] == 1))
-    n10 = np.sum((v[:-1] == 1) & (v[1:] == 0))
-    n11 = np.sum((v[:-1] == 1) & (v[1:] == 1))
+    v = np.asarray(violations, dtype=int)
+    if len(v) < 2:
+        return {'statistic': 0.0, 'p_value': 1.0,
+                'independence_p_value': 1.0, 'independent': True}
+
+    before, after = v[:-1], v[1:]
+    n00 = np.sum((before == 0) & (after == 0))
+    n01 = np.sum((before == 0) & (after == 1))
+    n10 = np.sum((before == 1) & (after == 0))
+    n11 = np.sum((before == 1) & (after == 1))
 
     p01 = n01 / (n00 + n01) if (n00 + n01) > 0 else 0
     p11 = n11 / (n10 + n11) if (n10 + n11) > 0 else 0
-    p = (n01 + n11) / (n - 1) if n > 1 else 0
+    p = (n01 + n11) / (len(v) - 1)
 
-    if p01 == 0 or p11 == 0 or p == 0 or p01 == 1 or p11 == 1 or p == 1:
-        return {'statistic': 0.0, 'p_value': 1.0, 'independent': True}
-    
-    lr_ind = -2 * (
-        (n00 + n10) * np.log(1 - p) + (n01 + n11) * np.log(p)
-        - n00 * np.log(1 - p01) - n01 * np.log(p01)
-        - n10 * np.log(1 - p11) - n11 * np.log(p11)
+    lr_independence = 2 * (
+        xlogy(n00, 1 - p01) + xlogy(n01, p01)
+        + xlogy(n10, 1 - p11) + xlogy(n11, p11)
+        - xlogy(n00 + n10, 1 - p) - xlogy(n01 + n11, p)
     )
-    
-    p_value = 1 - chi2.cdf(lr_ind, 1)
-    
+    lr_independence = max(0.0, float(lr_independence))
+    statistic = lr_independence + kupiec_test(v, expected_rate)['statistic']
+    independence_p_value = float(chi2.sf(lr_independence, 1))
+
     return {
-        'statistic': float(lr_ind),
-        'p_value': float(p_value),
-        'independent': p_value > 0.05
+        'statistic': statistic,
+        'p_value': float(chi2.sf(statistic, 2)),
+        'independence_p_value': independence_p_value,
+        'independent': independence_p_value > 0.05,
     }
+
+
+def interval_score(df_results: pd.DataFrame, confidence_level: float = 0.9) -> float:
+    """
+    Mean interval (Winkler) score as % of starting price. Lower is better.
+
+    Interval width plus a penalty for each miss, so a model cannot win simply
+    by making its intervals wider.
+    """
+    lower, upper = df_results['Lower Bound'], df_results['Upper Bound']
+    actual = df_results['Actual Price']
+    penalty = 2 / (1 - confidence_level)
+    score = (
+        (upper - lower)
+        + penalty * (lower - actual).clip(lower=0)
+        + penalty * (actual - upper).clip(lower=0)
+    )
+    return float((score / df_results['Starting Price']).mean() * 100)

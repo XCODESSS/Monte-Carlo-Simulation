@@ -4,16 +4,20 @@ Properly structured with functions and modular design
 """
 
 import yfinance as yf
-from alpha_vantage.timeseries import TimeSeries
 import numpy as np
 import pandas as pd
 import matplotlib.pyplot as plt
 import matplotlib.gridspec as gridspec
+from scipy.optimize import minimize, minimize_scalar
+from scipy.signal import lfilter
 from scipy.stats import t
-import requests
-import io
-import time
 import streamlit as st
+from logger_config import setup_logger
+
+
+# LOGGER
+
+logger = setup_logger(__name__)
 
 # CONFIGURATION
 
@@ -28,159 +32,60 @@ TIMEFRAMES = {
     '1_year': 252
 }
 
+# Return models offered by the app and the backtester
+MODELS = ("Normal", "Student-t", "GARCH")
+
+# Fewer returns than this cannot pin down GARCH's volatility dynamics
+MIN_GARCH_RETURNS = 100
+
 # Data Functions
 
 
-def fetch_alpha_vantage_data(ticker, api_key):
-    """
-    Fetch data from Alpha Vantage for Indian stocks
-
-    Args:
-        ticker: Stock symbol (e.g., 'RELIANCE.NS')
-        api_key: Alpha Vantage API key
-
-    Returns:
-        DataFrame with stock data in same format as yfinance
-    """
-
-    url = f"https://www.alphavantage.co/query?function=TIME_SERIES_DAILY&symbol={ticker}&apikey={api_key}&datatype=csv&outputsize=full"
-    try:
-        response = requests.get(url)
-        response.raise_for_status()
-        content = response.content.decode('utf-8')
-
-        if "Error Message" in content:
-
-            if ticker.endswith('.NS'):
-                fallback_ticker = ticker.replace('.NS', '.BSE')
-                url = f"https://www.alphavantage.co/query?function=TIME_SERIES_DAILY&symbol={fallback_ticker}&apikey={api_key}&datatype=csv&outputsize=full"
-                response = requests.get(url)
-                response.raise_for_status()
-                content = response.content.decode('utf-8')
-                if "Error Message" in content:
-                    raise ValueError(f"Alpha Vantage Error: {content}")
-            else:
-                raise ValueError(f"Alpha Vantage Error: {content}")
-        if "Information" in content:
-
-            raise ValueError(f"Alpha Vantage Rate Limit/Info: {content}")
-
-
-        df = pd.read_csv(io.StringIO(content))
-        if 'timestamp' not in df.columns:
-            raise ValueError("Alpha Vantage data does not contain 'timestamp' column or data is unavailable.")
-
-
-        df['timestamp'] = pd.to_datetime(df['timestamp'])
-        df.set_index('timestamp', inplace=True)
-        df.sort_index(inplace=True)
-
-
-        df.rename(columns={
-            'open': 'Open',
-            'high': 'High',
-            'low': 'Low',
-            'close': 'Close',
-            'volume': 'Volume'
-        }, inplace=True)
-
-        if df.empty or 'Close' not in df.columns:
-            raise ValueError("Alpha Vantage returned empty dataframe or missing 'Close' column.")
-
-        return df
-
-    except Exception as e:
-
-        raise ValueError(f"Failed to fetch data from Alpha Vantage: {str(e)}")
-
-
 @st.cache_data(ttl=3600, show_spinner=False)
-def download_stock_data(ticker, start_date, end_date, api_key=None):
+def download_stock_data(ticker, start_date, end_date):
     """
-    Download historical stock data
+    Download split- and dividend-adjusted daily prices from Yahoo Finance.
 
     Args:
-        ticker: Stock symbol (e.g., 'AAPL')
+        ticker: Stock symbol (e.g., 'AAPL', or 'RELIANCE.NS' for NSE stocks)
         start_date: Start date string (e.g., '2015-12-14')
         end_date: End date string (e.g., '2025-12-14')
-        api_key: Optional Alpha Vantage API key for Indian stocks
 
     Returns:
-        DataFrame with stock data
+        DataFrame with stock data (empty if the ticker has no data)
 
     Raises:
-        ValueError: If ticker is empty or invalid
+        ValueError: If ticker is empty or the data has no Close column
     """
     if not ticker or not str(ticker).strip():
         raise ValueError("Ticker cannot be empty")
 
-
-    if ticker.endswith('.NS') and api_key:
-        try:
-            data = fetch_alpha_vantage_data(ticker, api_key)
-
-
-            if data.empty:
-                raise ValueError(f"No data returned from Alpha Vantage for {ticker}.")
-
-
-            if not isinstance(data.index, pd.DatetimeIndex):
-                data.index = pd.to_datetime(data.index)
-
-
-            start_dt = pd.to_datetime(start_date)
-            end_dt = pd.to_datetime(end_date)
-            data = data.loc[(data.index >= start_dt) & (data.index <= end_dt)]
-
-
-            if not data.empty:
-
-                if 'Close' not in data.columns:
-                    if 'close' in data.columns:
-                        data.rename(columns={'close': 'Close'}, inplace=True)
-                    else:
-                        raise ValueError(f"Alpha Vantage data for {ticker} is missing 'Close' column after filtering.")
-
-
-                if data['Close'].isnull().any():
-                    data.dropna(subset=['Close'], inplace=True)
-
-                if data.empty:
-                    raise ValueError(f"No valid data after filtering and dropna from Alpha Vantage for {ticker}.")
-
-                return data
-
-
-
-        except Exception as e:
-
-            print(f"Alpha Vantage fetch failed: {e}. Falling back to yfinance.")
-
-
-    data = yf.download(ticker, start=start_date, end=end_date, progress=False)
-
+    data = yf.download(
+        ticker.strip().upper(),
+        start=start_date,
+        end=end_date,
+        progress=False,
+        auto_adjust=True,
+    )
 
     if isinstance(data.columns, pd.MultiIndex):
         data.columns = data.columns.droplevel(1)
 
-    # Validate
     if data.empty:
-
         return data
 
     if 'Close' not in data.columns:
+        raise ValueError(f"Downloaded data for {ticker} is missing 'Close' price column.")
 
-        if 'close' in data.columns:
-            data.rename(columns={'close': 'Close'}, inplace=True)
-        else:
-            raise ValueError(f"Downloaded data for {ticker} is missing 'Close' price column.")
+    return data.dropna(subset=['Close'])
 
 
-    if data['Close'].isnull().any():
-        data.dropna(subset=['Close'], inplace=True)
-
-    return data
-
+def calculate_log_returns(data):
+    """Daily log returns of the Close column as a numpy array."""
+    close = data['Close'].dropna()
+    if (close <= 0).any():
+        raise ValueError("Prices must be positive")
+    return np.diff(np.log(close.to_numpy(dtype=float)))
 
 
 def calculate_statistics(data):
@@ -204,81 +109,154 @@ def calculate_statistics(data):
     if 'Close' not in data.columns:
         raise ValueError("Data must contain 'Close' column")
     
-    # Calculate log returns
-    data = data.copy()
-    data['Log Return'] = np.log(data['Close'] / data['Close'].shift(1))
-    data.dropna(inplace=True)
-    
-    if len(data) < 1:
+    returns = calculate_log_returns(data)
+
+    if len(returns) < 2:
         raise ValueError("Insufficient data after calculating log returns")
 
-    mu = data['Log Return'].mean()
-    sigma = data['Log Return'].std()
-    
+    mu = returns.mean()
+    sigma = returns.std(ddof=1)
+
     if np.isnan(mu) or np.isnan(sigma) or sigma == 0:
         raise ValueError("Invalid statistics calculated (NaN or zero volatility)")
-    
-    starting_price = float(data['Close'].iloc[-1])
-    
-    if starting_price <= 0:
-        raise ValueError("Invalid starting price (must be positive)")
 
     return {
         'mu': mu,
         'sigma': sigma,
-        'starting_price': starting_price
+        'starting_price': float(data['Close'].dropna().iloc[-1])
     }
 
+
+# MODEL FITTING
+
+
+def fit_student_t_df(returns):
+    """
+    Maximum-likelihood degrees of freedom for Student-t returns.
+
+    Mean and variance are held at their sample values, matching how
+    run_monte_carlo_student_t rescales its shocks. Lower = fatter tails;
+    the upper limit of 100 is indistinguishable from Normal.
+    """
+    returns = np.asarray(returns, dtype=float)
+    z = (returns - returns.mean()) / returns.std(ddof=1)
+
+    def negative_log_likelihood(df):
+        scale = np.sqrt((df - 2) / df)
+        return -t.logpdf(z, df, scale=scale).sum()
+
+    return float(
+        minimize_scalar(negative_log_likelihood, bounds=(2.1, 100), method='bounded').x
+    )
+
+
+def fit_garch(returns):
+    """
+    Fit GARCH(1,1): var[t+1] = omega + alpha * shock[t]^2 + beta * var[t].
+
+    Gaussian maximum likelihood with variance targeting: omega is set so the
+    long-run variance equals the sample variance, leaving alpha and beta to
+    estimate.
+
+    Returns:
+        dict with omega, alpha, beta and next_variance (tomorrow's variance)
+    """
+    returns = np.asarray(returns, dtype=float)
+    if len(returns) < MIN_GARCH_RETURNS:
+        raise ValueError(f"GARCH needs at least {MIN_GARCH_RETURNS} daily returns")
+
+    long_run_variance = returns.var()
+    if long_run_variance == 0:
+        raise ValueError("GARCH needs non-zero volatility")
+    # Unit-variance shocks keep the optimiser well scaled
+    squared = (returns - returns.mean()) ** 2 / long_run_variance
+
+    def variances(alpha, beta):
+        """Conditional variance for each day plus the day after the sample."""
+        later, _ = lfilter(
+            [1], [1, -beta], (1 - alpha - beta) + alpha * squared, zi=[beta]
+        )
+        return np.concatenate(([1.0], later))
+
+    # persistence = alpha + beta < 1 keeps the process stationary
+    def negative_log_likelihood(params):
+        persistence, alpha_share = params
+        alpha = persistence * alpha_share
+        var = variances(alpha, persistence - alpha)[:-1]
+        return 0.5 * np.mean(np.log(var) + squared / var)
+
+    fits = [
+        minimize(
+            negative_log_likelihood, start,
+            bounds=[(0.0, 0.999), (0.0, 1.0)], method='L-BFGS-B',
+        )
+        for start in [(0.97, 0.08), (0.85, 0.2), (0.3, 0.5)]
+    ]
+    persistence, alpha_share = min(fits, key=lambda fit: fit.fun).x
+    alpha = persistence * alpha_share
+    beta = persistence - alpha
+
+    return {
+        'omega': float((1 - persistence) * long_run_variance),
+        'alpha': float(alpha),
+        'beta': float(beta),
+        'next_variance': float(variances(alpha, beta)[-1] * long_run_variance),
+    }
 
 
 # SIMULATION FUNCTIONS
 
 
-def run_monte_carlo(starting_price, mu, sigma, num_days, num_simulations, distribution="Normal", df=None):
-    """
-    Run Monte Carlo simulation using Geometric Brownian Motion
-    
-    Args:
-        starting_price: Initial stock price
-        mu: Mean of log returns
-        sigma: Standard deviation of log returns
-        num_days: Number of days to simulate
-        num_simulations: Number of simulation paths
-        distribution: Distribution type ("Normal" or "Student-t (Fat Tails)")
-        df: Degrees of freedom for Student-t distribution (required if distribution is Student-t)
-    
-    Returns:
-        2D numpy array of price paths (num_simulations x num_days)
-    
-    Raises:
-        ValueError: If parameters are invalid
-    """
+def _validate_simulation_inputs(starting_price, num_days, num_simulations, sigma=None):
     if starting_price <= 0:
         raise ValueError("Starting price must be positive")
     if num_days <= 0 or num_simulations <= 0:
         raise ValueError("num_days and num_simulations must be positive")
+    if sigma is not None and sigma <= 0:
+        raise ValueError("Volatility must be positive")
 
-    if distribution == "Student-t (Fat Tails)":
-        return run_monte_carlo_student_t(starting_price, mu, sigma, num_days, num_simulations, df=df)
-    
-    dt = 1 
 
-    random_shocks = np.random.normal(0, 1, (num_simulations, num_days))
-    
-    # Formula: S(t) = S(0) * exp(sum of increments from 0 to t)
-    drift = (mu - 0.5 * sigma**2) * dt
-    diffusion = sigma * np.sqrt(dt) * random_shocks
-    
-
-    increments = drift + diffusion
-    cumulative_increments = np.cumsum(increments, axis=1)
+def _build_price_paths(starting_price, log_returns):
+    """Turn (sims x days) log returns into (sims x days + 1) price paths."""
+    num_simulations, num_days = log_returns.shape
     price_paths = np.empty((num_simulations, num_days + 1))
     price_paths[:, 0] = starting_price
-    price_paths[:, 1:] = starting_price * np.exp(cumulative_increments)
-
+    price_paths[:, 1:] = starting_price * np.exp(np.cumsum(log_returns, axis=1))
     return price_paths
 
-# SIMULATION USING FAT-TAILED DISTRIBUTION
+
+# All simulators below use mu as the daily drift directly. mu is the mean of
+# LOG returns, which already equals (arithmetic drift - sigma^2 / 2), so
+# subtracting sigma^2 / 2 again would bias every forecast downward.
+
+
+def run_monte_carlo(starting_price, mu, sigma, num_days, num_simulations, distribution="Normal", df=None):
+    """
+    Run Monte Carlo simulation using Geometric Brownian Motion
+
+    Args:
+        starting_price: Initial stock price
+        mu: Mean of daily log returns
+        sigma: Standard deviation of daily log returns
+        num_days: Number of days to simulate
+        num_simulations: Number of simulation paths
+        distribution: Distribution type ("Normal" or "Student-t (Fat Tails)")
+        df: Degrees of freedom for Student-t distribution (required if distribution is Student-t)
+
+    Returns:
+        2D numpy array of price paths, num_simulations x (num_days + 1).
+        Column 0 is the starting price.
+
+    Raises:
+        ValueError: If parameters are invalid
+    """
+    if distribution == "Student-t (Fat Tails)":
+        return run_monte_carlo_student_t(starting_price, mu, sigma, num_days, num_simulations, df=df)
+
+    _validate_simulation_inputs(starting_price, num_days, num_simulations, sigma)
+    shocks = np.random.normal(0, 1, (num_simulations, num_days))
+    return _build_price_paths(starting_price, mu + sigma * shocks)
+
 
 def run_monte_carlo_student_t(
     starting_price: float,
@@ -286,39 +264,78 @@ def run_monte_carlo_student_t(
     sigma: float,
     num_days: int,
     num_simulations: int,
-    df: int = 7
+    df: float = 7
 ) -> np.ndarray:
-    """
-    Monte Carlo simulation using GBM with Student-t distributed shocks
-    
-    OPTIMIZED: Uses vectorized operations for 20-30x performance improvement
-    """
-    if starting_price <= 0:
-        raise ValueError("Starting price must be positive")
-    if num_days <= 0 or num_simulations <= 0:
-        raise ValueError("num_days and num_simulations must be positive")
+    """Same as run_monte_carlo, with fat-tailed shocks rescaled to unit variance."""
+    _validate_simulation_inputs(starting_price, num_days, num_simulations, sigma)
     if df is None or df <= 2:
         raise ValueError("Student-t distribution requires df > 2")
 
-    dt = 1
+    shocks = t.rvs(df, size=(num_simulations, num_days)) / np.sqrt(df / (df - 2))
+    return _build_price_paths(starting_price, mu + sigma * shocks)
 
 
-    shocks = t.rvs(df, size=(num_simulations, num_days))
-    shocks = shocks / np.sqrt(df / (df - 2))
+def run_monte_carlo_garch(
+    starting_price: float,
+    mu: float,
+    garch: dict,
+    num_days: int,
+    num_simulations: int
+) -> np.ndarray:
+    """
+    Monte Carlo with GARCH(1,1) volatility: starts from today's volatility and
+    lets each path's volatility react to its own shocks.
+
+    Args:
+        garch: Output of fit_garch
+    """
+    _validate_simulation_inputs(starting_price, num_days, num_simulations)
+
+    shocks = np.random.normal(0, 1, (num_simulations, num_days))
+    variance = np.full(num_simulations, garch['next_variance'])
+    for day in range(num_days):
+        shocks[:, day] *= np.sqrt(variance)
+        variance = (
+            garch['omega']
+            + garch['alpha'] * shocks[:, day] ** 2
+            + garch['beta'] * variance
+        )
+    return _build_price_paths(starting_price, mu + shocks)
 
 
-    drift = (mu - 0.5 * sigma**2) * dt
-    diffusion = sigma * np.sqrt(dt) * shocks
+def simulate_model(model, data, num_days, num_simulations, df=None):
+    """
+    Fit one of MODELS to historical prices and simulate it.
 
-    increments = drift + diffusion
-    cumulative_increments = np.cumsum(increments, axis=1)
-    price_paths = np.empty((num_simulations, num_days + 1))
-    price_paths[:, 0] = starting_price
-    price_paths[:, 1:] = starting_price * np.exp(cumulative_increments)
+    Args:
+        model: "Normal", "Student-t" or "GARCH"
+        data: DataFrame with a Close column
+        df: Student-t degrees of freedom; None fits it from the data
 
-    return price_paths
+    Returns:
+        (price paths, fitted parameters)
+    """
+    params = calculate_statistics(data)
+    price, mu, sigma = params['starting_price'], params['mu'], params['sigma']
 
+    if model == "Normal":
+        paths = run_monte_carlo(price, mu, sigma, num_days, num_simulations)
+    elif model == "Student-t":
+        params['df'] = df if df is not None else fit_student_t_df(calculate_log_returns(data))
+        paths = run_monte_carlo_student_t(
+            price, mu, sigma, num_days, num_simulations, df=params['df']
+        )
+    elif model == "GARCH":
+        params['garch'] = fit_garch(calculate_log_returns(data))
+        paths = run_monte_carlo_garch(price, mu, params['garch'], num_days, num_simulations)
+    else:
+        raise ValueError(f"Unknown model: {model}")
 
+    logger.info(
+        f"Simulated {model}: price={price:.2f}, μ={mu:.6f}, σ={sigma:.6f}, "
+        f"days={num_days}, sims={num_simulations}"
+    )
+    return paths, params
 
 
 # ANALYSIS FUNCTIONS
@@ -363,6 +380,16 @@ def calculate_metrics(
     prob_profit = (final_prices > starting_price).mean() * 100
     prob_loss = (final_prices < starting_price).mean() * 100
 
+    # Expected Shortfall: average loss in the worst 5% / 1% of outcomes
+    es_95_loss = starting_price - final_prices[final_prices <= lower_bound].mean()
+    es_99_loss = starting_price - final_prices[
+        final_prices <= np.percentile(final_prices, 1)
+    ].mean()
+
+    # Worst peak-to-trough fall along each path, as a fraction of the peak
+    running_peak = np.maximum.accumulate(simulations, axis=1)
+    max_drawdowns = (1 - simulations / running_peak).max(axis=1)
+
     returns = (final_prices - starting_price) / starting_price
     avg_gain = returns[returns > 0].mean() if (returns > 0).any() else 0.0
     avg_loss = returns[returns < 0].mean() if (returns < 0).any() else 0.0
@@ -370,10 +397,15 @@ def calculate_metrics(
     
     return {
         'mean_final_price': mean_final_price,
+        'median_final_price': np.median(final_prices),
         'lower_bound': lower_bound,
         'upper_bound': upper_bound,
         'var_95_loss': var_95_loss,
         'var_99_loss': var_99_loss,
+        'es_95_loss': es_95_loss,
+        'es_99_loss': es_99_loss,
+        'median_max_drawdown': np.median(max_drawdowns),
+        'worst_max_drawdown': np.percentile(max_drawdowns, 95),
         'sharpe_ratio_post': sharpe_ratio_post,
         'sharpe_ratio_ante': sharpe_ratio_ante,
         'prob_profit': prob_profit,
@@ -404,7 +436,7 @@ def plot_simulation(simulations, metrics, starting_price, sigma, ticker, num_day
     # --- MAIN PRICE PATHS ---
     ax1 = plt.subplot(gs[0, :3])
     ax1.set_facecolor(BG_COLOR)
-    days_array = np.arange(num_days)
+    days_array = np.arange(num_days + 1)  # day 0 is the starting price
 
     # Plot faint silver paths
     num_paths_to_plot = min(120, len(simulations))
@@ -515,18 +547,19 @@ def print_results(ticker, metrics, num_days):
     print(f"Forecast Period: {num_days} trading days")
     print(f"\nPRICE PREDICTIONS:")
     print(f"  Mean Final Price:        {metrics['mean_final_price']:.2f}")
-    print(f"  90% Confidence Interval: [{metrics['lower_bound']:.2f}, USD{metrics['upper_bound']:.2f}]")
+    print(f"  90% Confidence Interval: [{metrics['lower_bound']:.2f}, {metrics['upper_bound']:.2f}]")
     print(f"\nRISK METRICS:")
     print(f"  Value at Risk (95%):     {metrics['var_95_loss']:.2f}")
     print(f"  Value at Risk (99%):     {metrics['var_99_loss']:.2f}")
+    print(f"  Expected Shortfall (95%): {metrics['es_95_loss']:.2f}")
     print(f"  Sharpe Ratio (Ex-Ante):  {metrics['sharpe_ratio_ante']:.2f}")
     print(f"  Sharpe Ratio (Ex-Post):  {metrics['sharpe_ratio_post']:.2f}")
 
     print(f"\nPROBABILITIES:")
     print(f"  Probability of Profit:   {metrics['prob_profit']:.1f}%")
     print(f"  Probability of Loss:     {metrics['prob_loss']:.1f}%")
-    print(f"  Average Gain:            {metrics['avg_gain']:.2f}")
-    print(f"  Average Loss:            {metrics['avg_loss']:.2f}")
+    print(f"  Average Gain:            {metrics['avg_gain']:.2%}")
+    print(f"  Average Loss:            {metrics['avg_loss']:.2%}")
     print(f"{'='*60}\n")
 
 

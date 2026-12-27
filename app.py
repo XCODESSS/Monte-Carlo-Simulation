@@ -6,26 +6,22 @@ Main interface for running single or comparative Monte Carlo simulations.
 # ── Imports
 import streamlit as st
 import numpy as np
+import pandas as pd
 import matplotlib.pyplot as plt
 import seaborn as sns
 from datetime import datetime, timedelta
-import os
 
 from Monte_Carlo import (
+    MODELS,
     TIMEFRAMES,
     download_stock_data,
-    calculate_statistics,
-    run_monte_carlo,
-    run_monte_carlo_student_t,
     calculate_metrics,
     plot_simulation,
+    simulate_model,
 )
+from logger_config import setup_logger
 
-
-# ── Cached Data Loader 
-def cached_download_stock_data(ticker, start_date, end_date):
-    """Cached wrapper for download_stock_data"""
-    return download_stock_data(ticker, start_date, end_date)
+logger = setup_logger(__name__)
 
 
 # ── Page Config & Global Styles 
@@ -52,10 +48,12 @@ sns.set_style(
 # ── Chart Style Constants 
 BLUE = "#4A90E2"
 RED = "#E74C3C"
+GREEN = "#2ECC71"
 GOLD = "#FFD700"
 BG = "#0e1117"
 GRID = "#2d2d2d"
 PANEL_BG = "#1e1e1e"
+MODEL_COLORS = {"Normal": BLUE, "Student-t": RED, "GARCH": GREEN}
 
 
 # ── Helper: style a matplotlib axis for dark theme
@@ -63,6 +61,7 @@ def style_axis(ax):
     """Apply consistent dark-theme styling to a matplotlib axis."""
     ax.set_facecolor(BG)
     ax.grid(True, alpha=0.3, color=GRID)
+    ax.tick_params(colors="white")
     ax.spines["top"].set_visible(False)
     ax.spines["right"].set_visible(False)
     ax.spines["left"].set_color(GRID)
@@ -124,23 +123,6 @@ with st.sidebar:
     # ── Ticker & API Key
     ticker = st.text_input("Stock Ticker", value="AAPL")
 
-    alpha_vantage_key = None
-    try:
-        if "ALPHA_VANTAGE_KEY" in st.secrets:
-            alpha_vantage_key = st.secrets["ALPHA_VANTAGE_KEY"]
-    except FileNotFoundError:
-        pass
-    if not alpha_vantage_key and "ALPHA_VANTAGE_KEY" in os.environ:
-        alpha_vantage_key = os.environ["ALPHA_VANTAGE_KEY"]
-    if ticker.endswith(".NS") and not alpha_vantage_key:
-        alpha_vantage_key = st.text_input(
-            "Alpha Vantage API Key",
-            type="password",
-            help="Required for Indian stocks (.NS)",
-        )
-        if not alpha_vantage_key:
-            st.warning("⚠️ Alpha Vantage API key required for Indian stocks.")
-
     # ── Forecast Period
     st.subheader("📅 Forecast Period")
     use_custom_days = st.checkbox("Use custom number of days")
@@ -152,41 +134,42 @@ with st.sidebar:
         timeframe_label = f"{num_days} days"
     else:
         timeframe = st.selectbox(
-            "Forecast Timeframe", list(TIMEFRAMES.keys())
+            "Forecast Timeframe",
+            list(TIMEFRAMES.keys()),
+            index=list(TIMEFRAMES).index("1_month"),
+            format_func=lambda name: name.replace("_", " "),
         )
         num_days = TIMEFRAMES[timeframe]
         timeframe_label = timeframe.replace("_", " ")
 
-    # ── Distribution Model
-    st.subheader("📊 Distribution Model")
-    compare_models = st.checkbox(
-        "🔀 Compare Normal vs Student-t Models",
-        value=False,
-        help="Run both models side-by-side for comparison",
+    # ── Return Model
+    st.subheader("📊 Return Model")
+    model_choice = st.radio(
+        "Model",
+        ["Compare all", *MODELS],
+        captions=[
+            "Run all three side by side",
+            "Constant volatility, thin tails",
+            "Constant volatility, more extreme days",
+            "Volatility starts at today's level and changes",
+        ],
+        label_visibility="collapsed",
     )
+    models = list(MODELS) if model_choice == "Compare all" else [model_choice]
 
-    if compare_models:
+    df_val = None
+    if "Student-t" in models and not st.checkbox(
+        "Fit Student-t tails from the data",
+        value=True,
+        help="Estimates how extreme this stock's daily moves are",
+    ):
         df_val = st.slider(
-            "Degrees of Freedom (Student-t)",
+            "Degrees of Freedom",
             min_value=3,
             max_value=30,
             value=7,
             help="Lower values = fatter tails",
         )
-        distribution = "Both"
-    else:
-        distribution = st.selectbox(
-            "Return Distribution", ["Normal", "Student-t (Fat Tails)"]
-        )
-        df_val = None
-        if distribution == "Student-t (Fat Tails)":
-            df_val = st.slider(
-                "Degrees of Freedom",
-                min_value=3,
-                max_value=30,
-                value=7,
-                help="Lower values = fatter tails",
-            )
 
     # ── Simulation Count
     st.subheader("🔢 Simulations")
@@ -200,7 +183,7 @@ with st.sidebar:
 
     st.divider()
     run_button = st.button(
-        "🚀 Run Simulation", type="primary", use_container_width=True
+        "🚀 Run Simulation", type="primary"
     )
 
 
@@ -212,7 +195,7 @@ if run_button:
         end_date = datetime.now()
         start_date = end_date - timedelta(days=365 * 10)
         try:
-            data = cached_download_stock_data(
+            data = download_stock_data(
                 ticker,
                 start_date.strftime("%Y-%m-%d"),
                 end_date.strftime("%Y-%m-%d"),
@@ -227,303 +210,165 @@ if run_button:
             )
             st.stop()
 
-    # ── 2. Calculate Statistics
-    with st.spinner("Calculating statistics..."):
-        stats = calculate_statistics(data)
-
-    # ── 3. Run Simulations
-    if distribution == "Both":
-        with st.spinner(
-            f"Running {num_simulations} simulations for both models..."
-        ):
-            simulations_normal = run_monte_carlo(
-                stats["starting_price"],
-                stats["mu"],
-                stats["sigma"],
-                num_days,
-                num_simulations,
-            )
-            simulations_student_t = run_monte_carlo_student_t(
-                stats["starting_price"],
-                stats["mu"],
-                stats["sigma"],
-                num_days,
-                num_simulations,
-                df=df_val,
-            )
-        metrics_normal = calculate_metrics(
-            simulations_normal,
-            stats["starting_price"],
-            stats["mu"],
-            stats["sigma"],
-            num_days,
-        )
-        metrics_student_t = calculate_metrics(
-            simulations_student_t,
-            stats["starting_price"],
-            stats["mu"],
-            stats["sigma"],
-            num_days,
-        )
-        # Default to normal for top-level summary cards
-        simulations = simulations_normal
-        metrics = metrics_normal
-    else:
-        with st.spinner(f"Running {num_simulations} simulations..."):
-            if distribution == "Normal":
-                simulations = run_monte_carlo(
-                    stats["starting_price"],
-                    stats["mu"],
-                    stats["sigma"],
-                    num_days,
-                    num_simulations,
+    # ── 2. Fit & Simulate
+    paths, params, metrics = {}, {}, {}
+    try:
+        with st.spinner(f"Running {num_simulations} simulations per model..."):
+            for model in models:
+                paths[model], params[model] = simulate_model(
+                    model, data, num_days, num_simulations, df=df_val
                 )
-            else:
-                simulations = run_monte_carlo_student_t(
-                    stats["starting_price"],
-                    stats["mu"],
-                    stats["sigma"],
+                metrics[model] = calculate_metrics(
+                    paths[model],
+                    params[model]["starting_price"],
+                    params[model]["mu"],
+                    params[model]["sigma"],
                     num_days,
-                    num_simulations,
-                    df=df_val,
                 )
-        metrics = calculate_metrics(
-            simulations,
-            stats["starting_price"],
-            stats["mu"],
-            stats["sigma"],
-            num_days,
-        )
+    except ValueError as e:
+        logger.exception("Simulation failed")
+        st.error(f"❌ {e}")
+        st.stop()
 
-    # ── 4. Top-Level Metrics
-    st.subheader("Simulation Results")
-    st.write(
-        f"**Ticker:** {ticker} | **Period:** {timeframe_label} "
-        f"| **Distribution:** {distribution}"
+    starting_price = params[models[0]]["starting_price"]
+
+    # ── 3. Headline
+    st.subheader(f"{ticker.upper()} over {timeframe_label}")
+    st.caption(
+        f"Last close ${starting_price:.2f} on {data.index[-1]:%d %b %Y}. "
+        f"Fitted to {len(data):,} days of prices."
     )
 
-    col1, col2, col3, col4 = st.columns(4)
-    with col1:
-        st.metric("Current Price", f"${stats['starting_price']:.2f}")
-    with col2:
-        chg = metrics["mean_final_price"] - stats["starting_price"]
-        pct = chg / stats["starting_price"] * 100
-        st.metric(
-            "Expected Price",
-            f"${metrics['mean_final_price']:.2f}",
-            f"{chg:+.2f} ({pct:+.1f}%)",
+    def loss(amount):
+        """Loss as % of today's price; negative means a gain."""
+        return f"{amount / starting_price * 100:.1f}%"
+
+    for model in models:
+        m = metrics[model]
+        if len(models) > 1:
+            st.markdown(f"**{model}**")
+        c1, c2, c3, c4, c5 = st.columns(5)
+        c1.metric(
+            "Median Price",
+            f"${m['median_final_price']:.2f}",
+            f"{(m['median_final_price'] / starting_price - 1) * 100:+.1f}%",
         )
-    with col3:
-        st.metric(
+        c2.metric(
+            "90% Range", f"${m['lower_bound']:.0f} – ${m['upper_bound']:.0f}"
+        )
+        c3.metric(
             "Value at Risk (95%)",
-            f"${metrics['var_95_loss']:.2f}",
-            delta_color="inverse",
+            loss(m["var_95_loss"]),
+            help="1 in 20 simulated outcomes lose more than this",
         )
-    with col4:
-        st.metric("Probability of Profit", f"{metrics['prob_profit']:.1f}%")
-
-    # ── 5. Gain / Loss Summary
-    st.divider()
-    col_a, col_b = st.columns(2)
-    with col_a:
-        if metrics["avg_loss"] < 0:
-            st.write(f"📉 **Average Loss:** {metrics['avg_loss']*100:.2f}%")
-        st.write(f"**Probability of Loss:** {metrics['prob_loss']:.1f}%")
-    with col_b:
-        if metrics["avg_gain"] > 0:
-            st.write(f"📈 **Average Gain:** {metrics['avg_gain']*100:.2f}%")
-        st.write(
-            f"**Probability of Profit:** {metrics['prob_profit']:.1f}%"
+        c4.metric(
+            "Expected Shortfall",
+            loss(m["es_95_loss"]),
+            help="Average loss across those worst 1 in 20 outcomes",
+        )
+        c5.metric(
+            "Typical Max Drawdown",
+            f"{m['median_max_drawdown'] * 100:.1f}%",
+            help="Median worst fall from a peak along the way",
         )
 
-    # ── 6. Sharpe Ratio
-    st.divider()
-    st.subheader("Risk-Adjusted Performance")
-    st.write(f"**Sharpe Ratio:** {metrics['sharpe_ratio_post']:.2f}")
-
-    if metrics["sharpe_ratio_post"] > 2:
-        st.success("Excellent risk-adjusted returns")
-    elif metrics["sharpe_ratio_post"] > 1:
-        st.info("Good risk-adjusted returns")
-    else:
-        st.warning("Low risk-adjusted returns")
-
-    # ── 7. Visualization
-    if distribution == "Both":
-        # Side-by-side price path charts
-        days_array = np.arange(1, num_days + 1)
-
-        col1, col2 = st.columns(2)
-        with col1:
-            fig1, ax1 = plt.subplots(
-                figsize=(8, 6), facecolor=BG, dpi=100
-            )
-            plot_price_paths(
-                ax1,
-                days_array,
-                simulations_normal,
-                BLUE,
-                "Normal Distribution (GBM)",
-                stats["starting_price"],
-            )
-            plt.tight_layout()
-            st.pyplot(fig1, use_container_width=True)
-
-        with col2:
-            fig2, ax2 = plt.subplots(
-                figsize=(8, 6), facecolor=BG, dpi=100
-            )
-            plot_price_paths(
-                ax2,
-                days_array,
-                simulations_student_t,
-                RED,
-                f"Student-t Distribution (df={df_val})",
-                stats["starting_price"],
-            )
-            plt.tight_layout()
-            st.pyplot(fig2, use_container_width=True)
-
-        # -- Full-width distribution comparison histogram --
-        st.subheader("📊 Distribution Comparison")
-        fig3, ax3 = plt.subplots(
-            figsize=(14, 5), facecolor=BG, dpi=100
+    # ── 4. What the models learned
+    notes = []
+    if "Student-t" in models:
+        source = "set by you" if df_val is not None else "fitted"
+        notes.append(
+            f"**Student-t:** {params['Student-t']['df']:.1f} degrees of freedom "
+            f"({source}). Around 3–5 means frequent extreme days; above 30 is "
+            "close to Normal."
         )
-
-        final_norm = simulations_normal[:, -1]
-        final_t = simulations_student_t[:, -1]
-
-        sns.histplot(
-            final_norm,
-            bins=40,
-            alpha=0.4,
-            color=BLUE,
-            label=(
-                f"Normal (Mean: ${metrics_normal['mean_final_price']:.2f})"
-            ),
-            element="step",
-            kde=True,
-            ax=ax3,
-            edgecolor=BLUE,
-            linewidth=1.5,
+    if "GARCH" in models:
+        garch = params["GARCH"]["garch"]
+        now = np.sqrt(garch["next_variance"] * 252) * 100
+        usual = params["GARCH"]["sigma"] * np.sqrt(252) * 100
+        notes.append(
+            f"**GARCH:** volatility is {now:.0f}% a year right now, against a "
+            f"long-run {usual:.0f}%, so its short-term range is "
+            f"{'wider' if now > usual else 'narrower'} than Normal's."
         )
-        sns.histplot(
-            final_t,
-            bins=40,
-            alpha=0.4,
-            color=RED,
-            label=(
-                f"Student-t "
-                f"(Mean: ${metrics_student_t['mean_final_price']:.2f})"
-            ),
-            element="step",
-            kde=True,
-            ax=ax3,
-            edgecolor=RED,
-            linewidth=1.5,
-        )
+    if notes:
+        st.info("\n\n".join(notes))
 
-        for bound in (
-            metrics_normal["lower_bound"],
-            metrics_normal["upper_bound"],
-        ):
-            ax3.axvline(
-                bound, color=BLUE, linestyle="--", linewidth=1.5, alpha=0.6
-            )
-        for bound in (
-            metrics_student_t["lower_bound"],
-            metrics_student_t["upper_bound"],
-        ):
-            ax3.axvline(
-                bound, color=RED, linestyle="--", linewidth=1.5, alpha=0.6
-            )
-
-        ax3.set_xlabel(
-            "Final Price ($)", fontsize=12, fontweight="bold", color="white"
-        )
-        ax3.set_ylabel(
-            "Frequency", fontsize=12, fontweight="bold", color="white"
-        )
-        ax3.set_title(
-            "Final Price Distribution Comparison",
-            fontsize=13,
-            fontweight="bold",
-            pad=10,
-            color="white",
-        )
-        ax3.legend(
-            loc="upper right",
-            fontsize=10,
-            facecolor=PANEL_BG,
-            edgecolor=GRID,
-            framealpha=0.95,
-            labelcolor="white",
-        )
-        ax3.grid(True, alpha=0.3, axis="y", color=GRID)
-        style_axis(ax3)
-        plt.tight_layout()
-        st.pyplot(fig3, use_container_width=True)
-
-        # -- Comparison metrics table --
-        st.write("---")
-        st.subheader("📊 Model Comparison Metrics")
-
-        comp1, comp2, comp3, comp4 = st.columns(4)
-        with comp1:
-            st.metric(
-                "Lower Bound (5%)",
-                f"Normal: ${metrics_normal['lower_bound']:.2f}\n"
-                f"Student-t: ${metrics_student_t['lower_bound']:.2f}",
-            )
-        with comp2:
-            st.metric(
-                "Upper Bound (95%)",
-                f"Normal: ${metrics_normal['upper_bound']:.2f}\n"
-                f"Student-t: ${metrics_student_t['upper_bound']:.2f}",
-            )
-        with comp3:
-            w_n = (
-                (
-                    metrics_normal["upper_bound"]
-                    - metrics_normal["lower_bound"]
-                )
-                / stats["starting_price"]
-                * 100
-            )
-            w_t = (
-                (
-                    metrics_student_t["upper_bound"]
-                    - metrics_student_t["lower_bound"]
-                )
-                / stats["starting_price"]
-                * 100
-            )
-            st.metric(
-                "Interval Width",
-                f"Normal: {w_n:.1f}%\nStudent-t: {w_t:.1f}%",
-            )
-        with comp4:
-            st.metric(
-                "VaR (95%)",
-                f"Normal: ${metrics_normal['var_95_loss']:.2f}\n"
-                f"Student-t: ${metrics_student_t['var_95_loss']:.2f}",
-            )
-
-        st.info(
-            "💡 **Key Insight**: Student-t distribution typically shows "
-            "wider confidence intervals due to fat tails, capturing more "
-            "extreme events but being more conservative."
-        )
-
-    else:
-        # -- Single-model visualization (uses Monte_Carlo.py's plot) --
+    # ── 5. Price Paths
+    if len(models) == 1:
+        model = models[0]
         fig = plot_simulation(
-            simulations,
-            metrics,
-            stats["starting_price"],
-            stats["sigma"],
-            ticker,
+            paths[model],
+            metrics[model],
+            starting_price,
+            params[model]["sigma"],
+            ticker.upper(),
             num_days,
             num_simulations,
         )
-        st.pyplot(fig, use_container_width=True)
+        st.pyplot(fig)
+        plt.close(fig)
+    else:
+        days_array = np.arange(num_days + 1)  # day 0 is the starting price
+        fig, axes = plt.subplots(
+            1, len(models), figsize=(18, 6), facecolor=BG, sharey=True
+        )
+        for ax, model in zip(axes, models):
+            plot_price_paths(
+                ax, days_array, paths[model], MODEL_COLORS[model], model,
+                starting_price,
+            )
+        # Focus on the bulk of outcomes rather than a few extreme paths
+        axes[0].set_ylim(
+            min(np.percentile(p, 0.1, axis=0).min() for p in paths.values()) * 0.98,
+            max(np.percentile(p, 99.9, axis=0).max() for p in paths.values()) * 1.02,
+        )
+        plt.tight_layout()
+        st.pyplot(fig)
+        plt.close(fig)
+
+        st.subheader("Final Price Distribution")
+        fig, ax = plt.subplots(figsize=(14, 5), facecolor=BG)
+        for model in models:
+            sns.kdeplot(
+                paths[model][:, -1], ax=ax, color=MODEL_COLORS[model],
+                fill=True, alpha=0.15, linewidth=2, label=model,
+            )
+        ax.axvline(starting_price, color=GOLD, linestyle="--", label="Start Price")
+        ax.set_xlim(
+            min(np.percentile(p[:, -1], 0.1) for p in paths.values()),
+            max(np.percentile(p[:, -1], 99.9) for p in paths.values()),
+        )
+        ax.set_xlabel("Final Price ($)", color="white")
+        ax.set_ylabel("Density", color="white")
+        ax.legend(facecolor=PANEL_BG, edgecolor=GRID, labelcolor="white")
+        style_axis(ax)
+        st.pyplot(fig)
+        plt.close(fig)
+
+    # ── 6. Full Risk Table
+    st.subheader("Risk Details")
+    st.dataframe(
+        pd.DataFrame(
+            {
+                model: {
+                    "VaR 95%": loss(m["var_95_loss"]),
+                    "VaR 99%": loss(m["var_99_loss"]),
+                    "Expected Shortfall 95%": loss(m["es_95_loss"]),
+                    "Expected Shortfall 99%": loss(m["es_99_loss"]),
+                    "Max drawdown, typical": f"{m['median_max_drawdown'] * 100:.1f}%",
+                    "Max drawdown, worst 1 in 20": f"{m['worst_max_drawdown'] * 100:.1f}%",
+                    "Chance of ending higher": f"{m['prob_profit']:.1f}%",
+                    "Average gain when up": f"{m['avg_gain'] * 100:.1f}%",
+                    "Average loss when down": f"{m['avg_loss'] * 100:.1f}%",
+                }
+                for model, m in metrics.items()
+            }
+        )
+    )
+    st.caption(
+        "Losses are % of today's price over the whole period; a negative loss is a gain. "
+        f"Historical Sharpe ratio: {metrics[models[0]]['sharpe_ratio_ante']:.2f} "
+        "(5% risk-free rate). The forecasts assume the stock's past average return "
+        "continues, which is the least reliable input. Educational use only, not "
+        "investment advice."
+    )
