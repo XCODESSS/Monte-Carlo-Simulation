@@ -1,27 +1,43 @@
 # Monte Carlo Stock Simulator
 
-Probabilistic stock price forecasting using Geometric Brownian Motion. **90% validated accuracy** on historical backtests.
+Simulates thousands of possible price paths for a stock, reports the risk, and backtests whether the forecast ranges held up.
 
-**[Live Demo](https://monte-carlo-simulation-1.streamlit.app/)** | **[Documentation](#how-it-works)**
+**[Play The Stock Table](https://the-stock-table.netlify.app)** | **[Analysis app](https://monte-carlo-simulation-1.streamlit.app/)** | **[How it works](#how-it-works)**
+
+---
+
+## The Stock Table
+
+A casino-style game that teaches Monte Carlo without the jargon. Pick a real stock, bet fake chips on where its price lands a month later, and watch the real price cross 10,000 simulated futures. The date stays secret until the end.
+
+- The odds come from the same GARCH model as the Python code, rewritten in JavaScript.
+- Real past prices decide every round. Over 869 non-overlapping months from 10 stocks, 90.3% landed inside the simulated 90% range.
+- It uses real casino tricks, such as near misses and surprise bonuses, then explains each one after it works on you.
+
+The code is in [`casino/`](casino). Open `casino/index.html` in a browser to play it locally.
 
 ---
 
 ## Results
 
-| Metric                   | Value                                |
-| ------------------------ | ------------------------------------ |
-| Validation Accuracy      | 90.0% (30+ backtests)                |
-| Performance              | 1000 simulations in <1 sec           |
-| Statistical Significance | p-value 0.67 (within expected range) |
+Each model forecast a 90% price range at past dates using only the data available then. A calibrated model captures the actual price 90% of the time and breaches its 95% VaR 5% of the time.
+
+| Model     | Coverage (target 90%) | 95% VaR breaches (target 5%) | Interval score (lower is better) |
+| --------- | --------------------- | ---------------------------- | -------------------------------- |
+| Normal    | 92.9%                 | 3.6%                         | 36.5                             |
+| Student-t | 92.4%                 | 3.8%                         | 36.2                             |
+| GARCH     | 92.1%                 | 4.2%                         | 34.4                             |
+
+2,166 non-overlapping forecasts per model: 8 tickers (AAPL, MSFT, NVDA, JPM, SPY, KO, XOM, RELIANCE.NS), horizons of 5, 20 and 60 trading days, prices from 2005 to 2025, 1,000-day lookback. All three models are slightly conservative. GARCH scored better than Normal in all 24 ticker/horizon combinations, but these stocks tend to move together, so that is weaker evidence than 24 independent wins. The tickers are well-known survivors, not a random sample.
 
 ---
 
 ## Features
 
-- **Monte Carlo Simulation** — Normal and Student-t (fat-tailed) distributions
-- **Risk Metrics** — VaR (95%, 99%), Sharpe Ratio, confidence intervals
-- **Validation Dashboard** — Automated backtesting with regime analysis
-- **Model Comparison** — Side-by-side Normal vs Student-t performance
+- **Three models:** Normal, Student-t with tails fitted to the stock, and GARCH(1,1) with changing volatility
+- **Risk measures:** Value at Risk, Expected Shortfall, maximum drawdown, Sharpe ratio
+- **Validation dashboard:** non-overlapping backtests with Kupiec and Christoffersen tests
+- **Model comparison:** interval score, which rewards ranges that are both narrow and right
 
 ---
 
@@ -34,40 +50,34 @@ pip install -r requirements.txt
 streamlit run app.py
 ```
 
+Run the tests with `python -m pytest`, and the game's with `node --test casino/tests/engine.test.js`. `node casino/tests/history.js` repeats the check against real prices.
+
 ---
 
 ## How It Works
 
-**Model:** Geometric Brownian Motion
-**`S(t+1) = S(t) × exp((μ - 0.5σ²)Δt + σ√Δt × ε)`**
+**`S(t+1) = S(t) × exp(μ + σ(t) × ε)`**
 
-- `μ`, `σ` estimated from historical log returns
-- `ε` ~ Normal(0,1) or Student-t(df) for fat tails
-- 90% confidence intervals from simulation percentiles (5th, 95th)
+- `μ` is the mean daily log return. It already includes the `-σ²/2` term, so that term is not subtracted again.
+- `ε` is a random shock with unit variance
+- 90% ranges are the 5th to 95th percentile of the simulated prices
 
-**Why Student-t?** Real markets have fatter tails than Normal distribution predicts. Student-t captures extreme events (crashes, rallies) more accurately.
+| Model     | Volatility `σ(t)`                              | Shock `ε`                                      |
+| --------- | ---------------------------------------------- | ---------------------------------------------- |
+| Normal    | Constant                                       | Normal                                         |
+| Student-t | Constant                                       | Student-t, degrees of freedom fitted from data |
+| GARCH     | Starts at today's level, reacts to each shock  | Normal                                         |
 
----
-
-## Assumptions
-
-1. **Constant volatility** — Model uses historical σ, but real volatility changes over time
-2. **Log-normal returns** — Assumes returns follow GBM; ignores jumps, mean reversion
-3. **No fundamental factors** — Doesn't consider earnings, P/E, macroeconomic data
-4. **Historical parameters** — Future may not resemble past
+Backtest windows never overlap. Overlapping windows share returns, which makes coverage tests reject even a perfect model.
 
 ---
 
-## Where It Fails
+## Limitations
 
-| Condition                          | Behavior                                    |
-| ---------------------------------- | ------------------------------------------- |
-| High volatility regimes            | Hit rate drops ~5-10%                       |
-| Regime changes (bull→bear)         | Model lags behind transitions               |
-| Black swan events                  | Even Student-t underestimates extreme tails |
-| Long forecast horizons (>3 months) | Intervals become very wide (50%+)           |
-
-**Directional accuracy: ~50%** — The model quantifies uncertainty well but doesn't predict direction better than chance.
+- **Direction:** the models measure uncertainty. They don't predict whether a price will rise or fall.
+- **Drift:** forecasts assume the past average return continues, which is the least reliable input.
+- **Shocks:** earnings, news and crashes are not modelled, so extreme events can exceed every range.
+- **Long horizons:** ranges become very wide, and few independent 1-year windows exist to test them.
 
 ---
 
@@ -96,7 +106,7 @@ Python · NumPy · Pandas · SciPy · Streamlit · yfinance
 
 ## Contact
 
-**Shreyarth** — [LinkedIn](https://linkedin.com/in/yourprofile) · [GitHub](https://github.com/XCODESSS)
+**Shreyarth** — [GitHub](https://github.com/XCODESSS)
 
 Seeking Data Science / Financial Analysis internships for Summer 2026.
 
@@ -104,6 +114,6 @@ Seeking Data Science / Financial Analysis internships for Summer 2026.
 
 ### ⭐ If this helped you understand Monte Carlo simulations, please star the repo!
 
-**Built with:** Precision · Validated with Data · Ready for Production
+**Built with:** Python · NumPy · SciPy · Streamlit
 
 </div>

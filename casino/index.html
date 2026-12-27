@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>The Stock Table</title>
+<meta name="description" content="Bet fake chips on where a real stock goes next, and learn how Monte Carlo sets the odds.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='15' fill='%23b4232d'/%3E%3Ccircle cx='16' cy='16' r='12.5' fill='none' stroke='%23f4e9cf' stroke-width='4' stroke-dasharray='6.5 6.6'/%3E%3C/svg%3E">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@500;600;700&family=Barlow:wght@400;500;600&family=Shrikhand&display=swap">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="top">
+  <h1>The Stock Table</h1>
+  <div class="purse"><span>Fake chips</span><b id="balance">1,000</b></div>
+  <nav aria-label="Table">
+    <button id="hand" type="button"><i aria-hidden="true">♠</i> Cards <b id="handcount">0/13</b></button>
+    <button id="sound" type="button" aria-pressed="true">Sound on</button>
+    <button id="leave" type="button">Leave table</button>
+  </nav>
+</header>
+
+<main>
+  <section class="table" aria-label="Stock table">
+    <div class="felt">
+      <div class="info">
+        <div class="picker"><span id="stock" aria-hidden="true"></span><small id="how" aria-hidden="true"></small><select id="pick" aria-label="Choose a stock"></select></div>
+        <p id="mood"></p>
+        <ol id="board" aria-label="Past results"></ol>
+      </div>
+      <div class="play">
+        <div class="chart"><canvas id="chart" role="img" aria-label="Price chart"></canvas></div>
+        <div class="wall" id="wall" role="group" aria-label="Price zones"></div>
+      </div>
+      <div class="outside" id="outside" role="group" aria-label="Simple bets"></div>
+    </div>
+    <aside class="side">
+      <div class="dealer"><p id="say" role="status"></p><p id="sub"></p></div>
+      <div id="card" class="slot"></div>
+    </aside>
+    <div class="rail">
+      <div id="chips" role="group" aria-label="Chip size"></div>
+      <div class="acts">
+        <button id="clear" type="button">Clear</button>
+        <button id="again" type="button">Same bets</button>
+        <button id="main" type="button"><span id="mainlabel">Deal</span><small id="mainsub"></small></button>
+      </div>
+    </div>
+  </section>
+
+  <section class="proof">
+    <div>
+      <h2>Is the house honest?</h2>
+      <p>I dealt 869 real months from 10 stocks, December 2019 to December 2026, and compared the odds on the table with what really happened.</p>
+      <p>The house said 90 in 100 prices would land inside its usual range. <b>90.3 in 100 did.</b></p>
+      <p class="fine">The stocks were picked by hand and all still exist, so this is a fair check, not proof.</p>
+    </div>
+    <div id="bars"></div>
+  </section>
+
+  <section class="diff">
+    <h2>So is the stock market a casino?</h2>
+    <p>No. A roulette wheel's odds never change, and the casino knows them exactly. Nobody knows a stock's true odds. You can only estimate them from the past, and they keep moving. Monte Carlo turns that estimate into something you can see.</p>
+    <p>There is another difference. The games on a casino floor are priced so the average player loses. Shares have no built-in house edge, though nothing promises you a profit either.</p>
+  </section>
+</main>
+<footer>
+  <p>Fake chips only. Nothing here can be bought, won or withdrawn. A learning project, not investment advice.</p>
+  <p>Past prices from Yahoo Finance. <a href="https://github.com/XCODESSS/Monte-Carlo-Simulation">Code on GitHub</a></p>
+</footer>
+
+<dialog id="handbox" aria-labelledby="handtitle"><form method="dialog"><button>Close</button></form>
+  <h2 id="handtitle">Your cards</h2>
+  <p>Black cards explain the maths. Red cards are tricks this table has just played on you.</p>
+  <div id="deck"></div></dialog>
+
+<dialog id="receipt" aria-labelledby="rtitle"><form method="dialog"><button>Keep playing</button></form>
+  <h2 id="rtitle">Your receipt</h2>
+  <dl id="stats"></dl>
+  <div id="copies"><h3 id="ctitle"></h3><canvas id="hist" role="img"></canvas><p id="ctext"></p></div>
+  <button id="reset" type="button">Start over with 1,000 chips</button></dialog>
+
+<canvas id="coins" aria-hidden="true"></canvas>
+<script src="data.js"></script><script src="engine.js"></script><script src="cards.js"></script><script src="app.js"></script>
+</body>
+</html>
