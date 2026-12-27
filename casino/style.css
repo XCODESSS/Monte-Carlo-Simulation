@@ -50,6 +50,7 @@ h1{font-size:30px;color:var(--gold);margin-right:auto;white-space:nowrap}
 .cell{position:absolute;left:0;right:0;display:flex;align-items:center;gap:8px;padding:0 10px;text-align:left;border:1.5px solid var(--print);margin-top:-.75px;background:var(--black);font-family:var(--num);transition:filter .15s}
 .cell.down{background:var(--red)}
 .cell span{font-weight:600;font-size:18px;line-height:1.05}.cell small{display:block;font-weight:500;font-size:15px;opacity:.86}
+.cell em{font-style:normal;margin-left:9px}
 .cell strong{margin-left:auto;font-weight:700;font-size:26px;line-height:1;color:var(--gold)}
 .cell.down strong{color:#fff}
 .cell:hover{filter:brightness(1.35)}
@@ -141,7 +142,8 @@ dialog form button,#reset{min-height:44px;padding:0 18px;border-radius:22px;back
  .play{height:304px}.wall{width:138px}
  .cell{padding:0 6px;gap:3px}.cell span{font-size:15px}.cell small{font-size:14px}.cell strong{font-size:20px}
  .wall .stack{right:auto;left:-29px}.stack.chip{width:32px;height:32px;font-size:14px}
- .outside{margin:8px 0 0 1px}.outside .cell{height:54px;display:grid;grid-template-columns:auto 1fr;gap:0 4px;align-content:center}
+ .outside{margin:8px 0 0 1px}.wall .cell em{display:none}.wall .cell span{line-height:.95}.wall .cell small{font-size:13px}
+ .outside .cell{height:54px;display:grid;grid-template-columns:auto 1fr;gap:0 4px;align-content:center}
  .outside .cell span{display:contents}.outside .cell small{grid-area:2/1/3/3;white-space:nowrap}.outside .cell strong{justify-self:end}
  .outside .stack{right:4px;top:0}
  .rail{flex-direction:column;gap:14px;padding:16px 10px 20px;position:sticky;bottom:0;z-index:5;background:var(--rail);margin:0 -8px;border-radius:18px 18px 0 0}

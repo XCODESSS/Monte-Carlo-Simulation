@@ -4,7 +4,7 @@ A casino table where the bet is "where will this stock be in a month?".
 It teaches Monte Carlo to people who don't like maths, by letting them play against it.
 
 ## One round (about 10 seconds)
-1. The player picks one of 10 real stocks, or random. The date stays secret. Today's price is always shown as 100.
+1. The player picks one of 10 real stocks, or random. The date stays secret. Prices are the stock's own, adjusted for splits and dividends.
 2. Monte Carlo runs 10,000 futures and turns them into odds for each price zone.
 3. The player puts fake chips on zones, or on Up, Down, Calm or Wild.
 4. Deal: the futures fan out, then the **real** price walks across, day by day.

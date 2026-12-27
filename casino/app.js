@@ -9,7 +9,7 @@ const pc = x => (Math.exp(x) - 1) * 100;
 const CHIPS = [[10, 0], [50, 0], [100, 0], [250, 1], [500, 2]];          // [value, rank needed]
 const RANKS = [[0, 'Tourist'], [6, 'Regular'], [16, 'High roller'], [32, 'Whale']];
 const FELTS = ['green', 'wine', 'night', 'night'];
-const NAMES = { up: 'Up', down: 'Down', calm: 'Calm', wild: 'Wild' }, HINT = { up: 'above 100', down: 'below 100', calm: 'middle four', wild: 'top or bottom' };
+const NAMES = { up: 'Up', down: 'Down', calm: 'Calm', wild: 'Wild' }, HINT = { up: 'above today\'s price', down: 'below today\'s price', calm: 'middle four', wild: 'top or bottom' };
 
 /* ---------- saved between visits ---------- */
 const fresh = () => ({ chips: 1000, bets: [], cards: [], board: [], bet: 0, back: 0, gifts: 0, falseWins: 0, near: 0, ms: 0, sound: true, pick: '' });
@@ -34,7 +34,7 @@ const staked = (s = stakes) => Object.values(s).reduce((a, b) => a + b, 0);
 function next() {
   const syms = Object.keys(D.stocks), sym = D.stocks[P.pick] ? P.pick : syms[Math.floor(Math.random() * syms.length)], c = D.stocks[sym].c;
   const i = E.LOOKBACK + Math.floor(Math.random() * (c.length - E.LOOKBACK - E.DAYS));
-  R = { ...E.deal(c, i, seed(), 260), sym, i }; R.sorted = Float64Array.from(R.ends).sort();
+  R = { ...E.deal(c, i, seed(), 260), sym, i, start: c[i] }; R.sorted = Float64Array.from(R.ends).sort();
   stakes = {}; cashed = null; day = frac = fan = 0; mode = 'bet'; document.body.classList.remove('busy');
   const m = $('mood'); m.className = ''; void m.offsetWidth; m.className = R.mood > 1.25 ? 'shaky' : '';
   m.textContent = R.mood > 1.25 ? 'Jumpy lately' : R.mood < .75 ? 'Quiet lately' : 'Moving as usual';
@@ -42,13 +42,23 @@ function next() {
   $('card').innerHTML = ''; if (innerWidth <= 960 && scrollY > 80) scrollTo({ top: 0, behavior: calm.matches ? 'auto' : 'smooth' });
   cells(); talk(); buttons(); draw();
 }
+// Real prices in the stock's own currency. The Nifty is an index, so it gets no currency sign.
+function money(v, dp = v < 1000 ? 2 : 0) {
+  const s = D.stocks[R.sym], o = { minimumFractionDigits: dp, maximumFractionDigits: dp };
+  return new Intl.NumberFormat(s.cur === 'INR' ? 'en-IN' : 'en-US', R.sym[0] === '^' ? o : { ...o, style: 'currency', currency: s.cur, currencyDisplay: 'narrowSymbol' }).format(v);
+}
+const priceAt = x => R.start * Math.exp(x);
+function zonePrice(z) {
+  const dp = R.start < 20 ? 2 : R.start < 200 ? 1 : 0, lim = [null, ...R.edges.slice(0, 3), 0, ...R.edges.slice(4), null], at = k => money(priceAt(lim[k]), dp);
+  return z === 0 ? `Below ${at(1)}` : z === 7 ? `Above ${at(7)}` : `${at(z)}–${at(z + 1).replace(/^[^\d]+/, '')}`;
+}
 const edgeText = e => signed(pc(e), Math.abs(pc(e)) < 9.95 ? 1 : 0);
 function zoneName(z) { const e = R.edges; return z === 0 ? `below ${edgeText(e[0])}%` : z === 7 ? `above ${edgeText(e[6])}%` : z === 3 ? `${edgeText(e[2])} to 0%` : z === 4 ? `0 to ${edgeText(e[4])}%` : `${edgeText(e[z - 1])} to ${edgeText(e[z])}%`; }
 const Rmax = 2.45, yOf = (x, h) => h / 2 - Math.max(-1, Math.min(1, x / (R.sd * Rmax))) * h / 2;
 function cells() {
   const h = $('wall').clientHeight;
-  const html = (id, name, cls, style) => { const b = R.bets[id], n = Math.round(b.p * 100); return `<button type="button" class="cell ${cls}" data-id="${id}" style="${style}" aria-label="${name}. ${n} in 100 futures. Pays ${b.pays} times."><span>${name}<small>${n < 1 ? 'under 1' : n} in 100</small></span><strong>${b.pays}×</strong></button>`; };
-  $('wall').innerHTML = [7, 6, 5, 4, 3, 2, 1, 0].map(z => { const t = z === 7 ? 0 : yOf(R.edges[z], h), b = z === 0 ? h : yOf(R.edges[z - 1], h); const n = zoneName(z); return html('z' + z, n[0].toUpperCase() + n.slice(1), z < 4 ? 'down' : '', `top:${t}px;height:${b - t + 1.5}px`); }).join('');
+  const html = (id, name, cls, style, move = '') => { const b = R.bets[id], n = Math.round(b.p * 100); return `<button type="button" class="cell ${cls}" data-id="${id}" style="${style}" aria-label="${name}${move && `, ${move}`}. ${n} in 100 futures. Pays ${b.pays} times."><span>${name}<small>${n < 1 ? 'under 1' : n} in 100${move && `<em>${move}</em>`}</small></span><strong>${b.pays}×</strong></button>`; };
+  $('wall').innerHTML = [7, 6, 5, 4, 3, 2, 1, 0].map(z => { const t = z === 7 ? 0 : yOf(R.edges[z], h), b = z === 0 ? h : yOf(R.edges[z - 1], h); return html('z' + z, zonePrice(z), z < 4 ? 'down' : '', `top:${t}px;height:${b - t + 1.5}px`, zoneName(z)); }).join('');
   $('outside').innerHTML = ['down', 'calm', 'wild', 'up'].map(id => html(id, NAMES[id], '', '')).join('');
   $('outside').querySelectorAll('.cell').forEach(c => { c.title = `${NAMES[c.dataset.id]}: ${HINT[c.dataset.id]}`; });
   for (const id in stakes) stack(id);
@@ -70,7 +80,7 @@ function say(a, b = '') { $('say').textContent = a; $('sub').textContent = b; }
 function talk() {
   const n = P.bets.length, s = staked();
   if (s) return say(`${num(s)} chips down`, n < 2 ? 'The odds come from 10,000 simulated months. Press Deal to see them, then watch what really happened.' : 'Add more, or deal.');
-  if (!n) return say(`Where will ${D.stocks[R.sym].name} be in a month?`, 'These are its real prices from a secret date in the past, scaled so today is 100. Pick a chip, then tap a zone.');
+  if (!n) return say(`Where will ${D.stocks[R.sym].name} be in a month?`, 'These are its real prices from a secret date in the past. Pick a chip, then tap the price you expect.');
   say('Where does it land?', n < 3 ? 'Calm pays if it ends in the four middle zones. Wild pays if it ends in the top or bottom one.' : '');
 }
 function buttons() {
@@ -118,24 +128,24 @@ function cashOut() { cashed = { got: offer, day }; P.chips += offer; tone(988, 0
 
 function finish() {
   clock(); mode = 'done'; document.body.classList.remove('busy');
-  const bet = staked(), x = R.real[E.DAYS], end = 100 * Math.exp(x), full = Math.round(E.returned(stakes, R.bets, R.zone)), back = cashed ? cashed.got : full;
+  const bet = staked(), x = R.real[E.DAYS], end = priceAt(x), full = Math.round(E.returned(stakes, R.bets, R.zone)), back = cashed ? cashed.got : full;
   if (!cashed) P.chips += back; P.bet += bet; P.back += back;
   P.bets.push({ zones: R.zones.map(z => +z.toFixed(4)), nets: R.zones.map((_, z) => Math.round(E.returned(stakes, R.bets, z)) - bet) });
   P.board.unshift(+pc(x).toFixed(1)); P.board.length = Math.min(P.board.length, 16);
   // how far the price was from the nearest zone that would have paid
   let gap = Infinity; const lim = [-Infinity, ...R.edges, Infinity];
-  if (!back) for (const id in stakes) for (const z of E.BETS[id]) { const e = x < lim[z] ? lim[z] : lim[z + 1]; gap = Math.min(gap, Math.abs(end - 100 * Math.exp(e))); }
-  const near = gap < 100 * R.sd * .2, n = P.bets.length, side = P.board.map(v => v >= 0), streak = side.findIndex(s => s !== side[0]);
+  if (!back) for (const id in stakes) for (const z of E.BETS[id]) { const e = x < lim[z] ? lim[z] : lim[z + 1]; gap = Math.min(gap, Math.abs(end - priceAt(e))); }
+  const near = gap < R.start * R.sd * .2, n = P.bets.length, side = P.board.map(v => v >= 0), streak = side.findIndex(s => s !== side[0]);
   if (near) P.near++; const disguised = !cashed && back > 0 && back < bet; if (disguised) P.falseWins++;
   let bonus = 0; if (n >= 3 && (Math.random() < .2 || n === 5 && !P.gifts)) { bonus = 25 * (2 + Math.floor(Math.random() * 7)); P.chips += bonus; P.gifts += bonus; }
   let refilled = false; if (P.chips < 10) { refilled = true; P.chips += 500; P.gifts += 500; }
   const rare = R.zones[7] < R.zones[0] ? 7 : 0;
-  const info = { n, bet, back, near, miss: gap.toFixed(1), cashed: !!cashed, bonus, refilled, mood: R.mood, streak: streak < 0 ? side.length : streak, minutes: Math.max(1, Math.round(P.ms / 60000)),
+  const info = { n, bet, back, near, miss: near ? money(gap, gap < 100 ? 2 : 0) : '', cashed: !!cashed, bonus, refilled, mood: R.mood, streak: streak < 0 ? side.length : streak, minutes: Math.max(1, Math.round(P.ms / 60000)),
     outside: x < R.sorted[500] || x > R.sorted[9499], tail: { count: Math.round(R.zones[rare] * 10000), name: rare ? 'highest' : 'lowest', pays: R.bets['z' + rare].pays } };
 
   // words and noise
   const t = day_ => { let d = Date.UTC(2016, 0, 1); const c = D.cal[D.stocks[R.sym].cal]; for (let k = 0; k <= day_; k++) d += c[k] * 864e5; return new Date(d).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' }); };
-  const who = `The secret dates were ${t(R.i)} to ${t(R.i + E.DAYS)}. ${D.stocks[R.sym].name} ended at ${end.toFixed(1)}.`, knows = P.cards.includes('ldw');
+  const who = `The secret dates were ${t(R.i)} to ${t(R.i + E.DAYS)}. ${D.stocks[R.sym].name} went from ${money(R.start)} to ${money(end)}.`, knows = P.cards.includes('ldw');
   if (cashed) say(full > back ? `You left ${num(full - back)} behind` : full < back ? 'Good time to leave' : 'Same either way', `You took ${num(back)}. Waiting would have paid ${num(full)}. ${who}`);
   else if (back > bet) say(`You win ${num(back - bet)}!`, `${num(bet)} bet, ${num(back)} back. ${who}`);
   else if (back === bet) say('Even', `You got your ${num(bet)} back. ${who}`);
@@ -176,9 +186,9 @@ function draw() {
   if (fan === 1) { const pts = []; for (let d = 0; d <= day; d++) pts.push([X(d), YC(R.real[d])]); hv = R.real[day]; hx = X(day); if (day < E.DAYS && frac) { hv += (R.real[day + 1] - hv) * frac; hx = X(day + frac); pts.push([hx, YC(hv)]); } line(pts, '#fff', 4); }
   if (cashed) { const a = X(cashed.day), b = YC(R.real[cashed.day]); g.fillStyle = '#fff'; g.strokeStyle = '#16120f'; g.lineWidth = 2; g.beginPath(); g.rect(a - 6, b - 6, 12, 12); g.fill(); g.stroke(); }
   hx = Math.min(hx, w - 9); const hy = YC(hv); g.fillStyle = '#b4232d'; g.strokeStyle = '#fff'; g.lineWidth = 4; g.setLineDash([5, 4]); g.beginPath(); g.arc(hx, hy, 8, 0, 7); g.fill(); g.stroke(); g.setLineDash([]);
-  const txt = (100 * Math.exp(hv)).toFixed(1); g.font = `700 ${small ? 20 : 26}px "Barlow Condensed",sans-serif`; const tw = g.measureText(txt).width, right = hx + tw + 28 > w, tx = right ? hx - tw - 18 : hx + 16, ty = hy < 44 ? hy + 12 : hy - 38;
+  const txt = money(priceAt(hv)); g.font = `700 ${small ? 20 : 26}px "Barlow Condensed",sans-serif`; const tw = g.measureText(txt).width, right = hx + tw + 28 > w, tx = right ? hx - tw - 18 : hx + 16, ty = hy < 44 ? hy + 12 : hy - 38;
   g.fillStyle = '#16120fdd'; g.beginPath(); g.roundRect(tx - 7, ty - 2, tw + 14, small ? 25 : 31, 6); g.fill(); g.fillStyle = '#fff'; g.textAlign = 'left'; g.fillText(txt, tx, ty + 2);
-  if (mode === 'done') cv.setAttribute('aria-label', `The real price went from 100 to ${txt}.`); else if (mode === 'bet') cv.setAttribute('aria-label', `The last two months of ${D.stocks[R.sym].name}, ending today at 100.`);
+  if (mode === 'done') cv.setAttribute('aria-label', `The real price went from ${money(R.start)} to ${txt}.`); else if (mode === 'bet') cv.setAttribute('aria-label', `The last two months of ${D.stocks[R.sym].name}, ending today at ${money(R.start)}.`);
 }
 
 /* ---------- falling coins ---------- */
